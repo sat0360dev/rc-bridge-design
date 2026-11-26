@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RC桁橋 汎用設計計算スタジオ (道路橋示方書 / JSCE対応)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1>RC桁橋 汎用設計計算スタジオ</h1>
+    </div>
+    <div class="topbar-actions">
+      <select id="projectSelect" class="preset-select" title="編集するプロジェクトを選択">
+        <option value="">プロジェクト選択 (0件)</option>
+      </select>
+      <button id="btnSaveProject" class="btn btn-outline" title="現在の設定を上書き保存">保存<span id="dirtyDot" class="dirty-dot hidden">●</span></button>
+      <button id="btnAddCompare" class="btn btn-outline" title="現在の案のコピーを比較リストに追加">比較に追加</button>
+      <button id="btnDownloadMd" class="btn btn-outline">計算書 (.md)</button>
+      <button id="btnDownloadJson" class="btn btn-outline">設定 (.json)</button>
+      <button id="btnCalculate" class="btn btn-primary">設計計算を実行</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- 左サイドバー: 全設計変数コントロール -->
+    <aside class="sidebar" id="controlSidebar">
+      <div class="sidebar-section">
+        <h3>0. プロジェクト管理</h3>
+        <div class="form-row">
+          <label>プロジェクト名</label>
+          <input id="project_name" type="text" value="新規プロジェクト 1" />
+        </div>
+        <div class="form-grid-2" style="margin-bottom:8px;">
+          <button id="btnSidebarSave" type="button" class="btn btn-xs btn-ghost" style="margin-top:0;">上書き保存</button>
+          <button id="btnSidebarSaveAs" type="button" class="btn btn-xs btn-ghost" style="margin-top:0;">コピーを作成</button>
+        </div>
+        <div class="form-grid-2" style="margin-bottom:8px;">
+          <button id="btnNewProject" type="button" class="btn btn-xs btn-ghost" style="margin-top:0;">新規作成</button>
+          <button id="btnLoadSingleFile" type="button" class="btn btn-xs btn-ghost" style="margin-top:0;">ファイル読込</button>
+        </div>
+        <input id="singleFileInput" type="file" accept=".json,.md" class="hidden" />
+        <div class="sub-label">プリセットから新規作成 (任意)</div>
+        <div style="display:flex; gap:6px; min-width:0;">
+          <select id="presetTemplateSelect">
+            <option value="">プリセットを選択...</option>
+          </select>
+          <button id="btnCreateFromPreset" type="button" class="btn btn-xs btn-ghost" style="width:auto; margin-top:0; white-space:nowrap; flex-shrink:0;">作成</button>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>1. 基本設定・準拠基準</h3>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>設計基準</label>
+            <select id="code">
+              <option value="JRA">JRA (道路橋示方書)</option>
+              <option value="JSCE">JSCE (コンクリート標準示方書)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>環境区分</label>
+            <select id="environment">
+              <option value="NORMAL">一般環境 (0.005c)</option>
+              <option value="CORROSIVE">腐食性環境 (0.004c)</option>
+              <option value="SEVERE">厳しい環境 (0.0035c)</option>
+            </select>
+          </div>
+        </div>
+        <button id="btnResetFactors" class="btn btn-xs btn-ghost">選択基準の標準安全係数を反映</button>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>2. 構造形式・スパン割</h3>
+        <div class="form-row">
+          <label>橋梁構造形式</label>
+          <select id="bridge_type">
+            <option value="CONTINUOUS">多径間連続桁 (案2)</option>
+            <option value="SIMPLE">単純桁 / 多径間単純桁 (案1, 案3)</option>
+            <option value="GERBER">ゲルバー桁 (案4)</option>
+            <option value="RAHMEN">ラーメン橋 (案5)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>スパン割 (m, カンマ区切り)</label>
+          <input id="spans" type="text" value="30, 40, 30" placeholder="例: 30, 40, 30" />
+        </div>
+        <div class="form-row checkbox-row">
+          <label><input id="variable_depth" type="checkbox" checked /> 変断面 (中間支点ハンチ) を使用</label>
+        </div>
+        <div id="haunchFields" class="form-grid-2">
+          <div class="form-row">
+            <label>支点上桁高 h_sup (mm)</label>
+            <input id="h_support" type="number" step="50" value="3000" />
+          </div>
+          <div class="form-row">
+            <label>ハンチ長比 (0~0.5)</label>
+            <input id="haunch_ratio" type="number" step="0.05" value="0.25" />
+          </div>
+        </div>
+        <div id="gerberFields" class="hidden">
+          <div class="form-row">
+            <label>ヒンジ位置 (径間idx:距離m)</label>
+            <input id="gerber_hinges" type="text" value="1:8.0, 1:32.0" placeholder="例: 1:8.0, 1:32.0" />
+          </div>
+        </div>
+        <div id="rahmenFields" class="hidden">
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>橋脚高さ (m)</label>
+              <input id="pier_height" type="number" step="1" value="10" />
+            </div>
+            <div class="form-row">
+              <label>橋脚厚 (mm)</label>
+              <input id="pier_depth" type="number" step="100" value="1400" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>橋脚幅 (mm)</label>
+              <input id="pier_width" type="number" step="100" value="1000" />
+            </div>
+            <div class="form-row checkbox-row" style="align-self:end;">
+              <label><input id="pier_base_fixed" type="checkbox" checked /> 下端固定</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>たわみ制限 (L / N)</label>
+          <input id="deflection_limit_ratio" type="number" step="50" value="600" />
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>3. 断面形状・寸法 (mm)</h3>
+        <div class="form-row">
+          <label>断面タイプ</label>
+          <select id="section_type">
+            <option value="BOX">箱形 / 中空断面 (BOX)</option>
+            <option value="T">T形断面 (T)</option>
+            <option value="I">I形断面 (I)</option>
+            <option value="RECT">矩形断面 (RECT)</option>
+          </select>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>桁高 h</label>
+            <input id="sec_h" type="number" step="50" value="2200" />
+          </div>
+          <div class="form-row">
+            <label>上縁幅 b_top</label>
+            <input id="sec_b_top" type="number" step="50" value="1000" />
+          </div>
+        </div>
+        <div id="secFlangeTopRow" class="form-grid-2">
+          <div class="form-row">
+            <label>上フランジ厚 t_top</label>
+            <input id="sec_t_top" type="number" step="10" value="250" />
+          </div>
+          <div id="secBwWrap" class="form-row">
+            <label>ウェブ幅 b_w</label>
+            <input id="sec_b_w" type="number" step="10" value="450" />
+          </div>
+        </div>
+        <div id="secBotRow" class="form-grid-2">
+          <div class="form-row">
+            <label>下フランジ幅 b_bot</label>
+            <input id="sec_b_bot" type="number" step="50" value="1000" />
+          </div>
+          <div class="form-row">
+            <label>下フランジ厚 t_bot</label>
+            <input id="sec_t_bot" type="number" step="10" value="250" />
+          </div>
+        </div>
+        <div id="secBoxRow" class="form-grid-2">
+          <div class="form-row">
+            <label>単ウェブ厚 t_web</label>
+            <input id="sec_t_web" type="number" step="10" value="200" />
+          </div>
+          <div class="form-row">
+            <label>ウェブ本数 n_webs</label>
+            <input id="sec_n_webs" type="number" step="1" value="2" />
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>4. 配筋設定 (主鉄筋・スターラップ)</h3>
+        <div class="sub-label">下側主鉄筋 (正曲げ引張)</div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label>径</label>
+            <select id="bot_bar"></select>
+          </div>
+          <div class="form-row">
+            <label>各段本数</label>
+            <input id="bot_layers" type="text" value="8, 8" placeholder="例: 8, 8" />
+          </div>
+          <div class="form-row">
+            <label>かぶり</label>
+            <input id="bot_cover" type="number" step="5" value="40" />
+          </div>
+        </div>
+
+        <div class="sub-label">上側主鉄筋 (負曲げ引張)</div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label>径</label>
+            <select id="top_bar"></select>
+          </div>
+          <div class="form-row">
+            <label>各段本数</label>
+            <input id="top_layers" type="text" value="9, 9, 9" placeholder="例: 9, 9, 9" />
+          </div>
+          <div class="form-row">
+            <label>かぶり</label>
+            <input id="top_cover" type="number" step="5" value="40" />
+          </div>
+        </div>
+
+        <div class="sub-label">スターラップ (せん断補強)</div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label>径</label>
+            <select id="stirrup_bar"></select>
+          </div>
+          <div class="form-row">
+            <label>組数(本)</label>
+            <input id="stirrup_legs" type="number" step="1" value="4" />
+          </div>
+          <div class="form-row">
+            <label>間隔(mm)</label>
+            <input id="stirrup_spacing" type="number" step="10" value="150" />
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>5. 材料・荷重条件</h3>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>f'ck (N/mm²)</label>
+            <input id="fck" type="number" step="1" value="30" />
+          </div>
+          <div class="form-row">
+            <label>鉄筋鋼種</label>
+            <select id="steel_grade">
+              <option value="SD295A">SD295A (295)</option>
+              <option value="SD345" selected>SD345 (345)</option>
+              <option value="SD390">SD390 (390)</option>
+              <option value="SD490">SD490 (490)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label>γ_rc (kN/m³)</label>
+            <input id="gamma_rc" type="number" step="0.1" value="24.5" />
+          </div>
+          <div class="form-row">
+            <label>Gmax (mm)</label>
+            <input id="g_max" type="number" step="5" value="20" />
+          </div>
+          <div class="form-row">
+            <label>n (空欄自動)</label>
+            <input id="modular_ratio_n" type="number" step="0.1" value="" placeholder="自動" />
+          </div>
+        </div>
+        <div class="form-row checkbox-row">
+          <label><input id="include_self_weight" type="checkbox" checked /> 桁自重を断面から自動算定</label>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>付加死荷重 (kN/m)</label>
+            <input id="w_dead_extra" type="number" step="1" value="0" />
+          </div>
+          <div class="form-row">
+            <label>上載活荷重 (kN/m)</label>
+            <input id="w_live_uniform" type="number" step="1" value="52" />
+          </div>
+        </div>
+        <div class="form-row checkbox-row">
+          <label><input id="use_moving_live_load" type="checkbox" /> 移動載荷・市松載荷 (道示L荷重)</label>
+        </div>
+        <div id="movingLoadFields" class="hidden">
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label>p1 (kN/m)</label>
+              <input id="p1_load" type="number" step="1" value="20" />
+            </div>
+            <div class="form-row">
+              <label>載荷長 D(m)</label>
+              <input id="p1_length" type="number" step="1" value="10" />
+            </div>
+            <div class="form-row">
+              <label>衝撃係数 i</label>
+              <input id="impact_factor" type="number" step="0.05" value="0.15" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <details class="sidebar-section">
+        <summary>6. 安全係数・部分係数 (詳細設定)</summary>
+        <div class="form-grid-3" style="margin-top:8px;">
+          <div class="form-row"><label>γc</label><input id="gamma_c" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>γs</label><input id="gamma_s" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>γb (曲げ)</label><input id="gamma_b_bending" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>φb (道示)</label><input id="phi_b" type="number" step="0.05" value="0.90" /></div>
+          <div class="form-row"><label>φs (道示)</label><input id="phi_s" type="number" step="0.05" value="0.85" /></div>
+          <div class="form-row"><label>γb (せん断)</label><input id="gamma_b_shear" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>γfd1 (自重)</label><input id="gamma_fd1" type="number" step="0.05" value="1.10" /></div>
+          <div class="form-row"><label>γfl (活荷)</label><input id="gamma_fl" type="number" step="0.05" value="1.30" /></div>
+          <div class="form-row"><label>γfl (SLS)</label><input id="gamma_fl_sls" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>γa</label><input id="gamma_a" type="number" step="0.05" value="1.0" /></div>
+          <div class="form-row"><label>γi</label><input id="gamma_i" type="number" step="0.05" value="1.0" /></div>
+        </div>
+      </details>
+    </aside>
+
+    <!-- メインコンテンツ領域 -->
+    <main class="main-panel">
+      <div id="errorBanner" class="error-banner hidden"></div>
+
+      <!-- KPI サマリーストリップ (欄は残し、照査前は値のみ非表示) -->
+      <section class="kpi-strip" id="kpiStrip">
+        <div class="kpi-card" id="kpiOverall">
+          <div class="kpi-label">総合判定</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiPosBend">
+          <div class="kpi-label">正曲げ照査比</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiNegBend">
+          <div class="kpi-label">負曲げ照査比</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiShear">
+          <div class="kpi-label">せん断照査比</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiCrack">
+          <div class="kpi-label">最大ひび割れ幅</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiDefl">
+          <div class="kpi-label">活荷重たわみ</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+        <div class="kpi-card" id="kpiVol">
+          <div class="kpi-label">コンクリート量</div>
+          <div class="kpi-value result-slot">-</div>
+        </div>
+      </section>
+
+      <!-- タブナビゲーション -->
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="tab-overview">断面・橋梁可視化 & 照査一覧</button>
+        <button class="tab-btn" data-tab="tab-diagrams">断面力図 (BMD・SFD・たわみ)</button>
+        <button class="tab-btn" data-tab="tab-theory">M-φ曲線 & 計算式ガイド</button>
+        <button class="tab-btn" data-tab="tab-compare">複数案比較 (<span id="compareCount">0</span>)</button>
+        <button class="tab-btn" data-tab="tab-report">構造計算書プレビュー</button>
+      </nav>
+
+      <!-- Tab 1: 概要・可視化・照査一覧 -->
+      <section id="tab-overview" class="tab-content active">
+        <div class="grid-2-asym">
+          <div class="card">
+            <div class="card-header">
+              <h2>断面配筋図 (支間中央断面)</h2>
+            </div>
+            <div id="sectionSvgWrap" class="svg-wrap center-svg"></div>
+            <div id="sectionMeta" class="meta-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>橋梁側面模式図 & 各照査プログレス</h2>
+              <span id="bridgeBadge" class="pill">-</span>
+            </div>
+            <div id="bridgeSvgWrap" class="svg-wrap"></div>
+            <div id="checkBarsWrap" class="check-bars result-slot"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h2>終局曲げ・せん断・使用限界状態 詳細テーブル</h2>
+            <div id="checksTableWrap" class="table-slot result-slot"></div>
+          </div>
+          <div class="card">
+            <h2>構造細目 (かぶり・あき・最小厚) & 定着諸元</h2>
+            <div id="detailingTableWrap" class="table-slot result-slot"></div>
+            <div id="anchorageBox" class="info-box result-slot" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: BMD / SFD / たわみ -->
+      <section id="tab-diagrams" class="tab-content">
+        <div class="card">
+          <div class="card-header">
+            <h2>橋軸方向 断面力図 (ULS包絡線) および 鉛直たわみ図</h2>
+            <div id="diagramReadout" class="readout result-slot">グラフ上にカーソルを置くと任意位置 x の断面力を表示します</div>
+          </div>
+          <div id="bmdSvgWrap" class="svg-wrap diagram-slot result-slot"></div>
+          <div id="sfdSvgWrap" class="svg-wrap diagram-slot result-slot"></div>
+          <div id="deflSvgWrap" class="svg-wrap diagram-slot result-slot"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: M-phi & 理論解説 -->
+      <section id="tab-theory" class="tab-content">
+        <div class="grid-2">
+          <div class="card">
+            <h2>曲げモーメント-曲率 (M-φ) 関係 (ファイバー法)</h2>
+            <div id="mphiSvgWrap" class="svg-wrap mphi-slot result-slot"></div>
+            <p class="hint result-slot">実線: 断面抵抗モーメント曲線 / 破線: 設計作用曲げモーメント |Md|</p>
+          </div>
+          <div class="card">
+            <h2>計算プロセス・準拠式ライブ解説</h2>
+            <div id="theoryGuide" class="theory-guide result-slot"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: 複数案比較 -->
+      <section id="tab-compare" class="tab-content">
+        <div class="card">
+          <div class="card-header">
+            <h2>複数橋梁案 比較テーブル & BMD比較</h2>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input id="compareFilesInput" type="file" accept=".json,.md" multiple class="hidden" />
+              <button id="btnLoadCompareFiles" class="btn btn-outline btn-sm">ファイルから一括追加 (.json / .md)</button>
+              <button id="btnClearCompare" class="btn btn-outline btn-sm">追加分をクリア</button>
+            </div>
+          </div>
+          <div id="compareTableWrap"></div>
+          <div id="compareBmdWrap" class="svg-wrap" style="margin-top:14px;"></div>
+        </div>
+      </section>
+
+      <!-- Tab 5: 計算書プレビュー -->
+      <section id="tab-report" class="tab-content">
+        <div class="card">
+          <div class="card-header">
+            <h2>構造計算書 (Markdown 出力プレビュー)</h2>
+            <button id="btnCopyMd" class="btn btn-outline btn-sm">クリップボードにコピー</button>
+          </div>
+          <pre id="reportPre" class="report-pre result-slot"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 未保存警告モーダル -->
+  <div id="unsavedModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <h3>変更が保存されていません</h3>
+      <p id="unsavedModalMsg">現在の設定に未保存の変更があります。保存せずに切り替えると変更内容は失われます。</p>
+      <div class="modal-actions">
+        <button id="modalBtnSaveContinue" class="btn btn-primary btn-sm">保存して続行</button>
+        <button id="modalBtnDiscardContinue" class="btn btn-outline btn-sm">保存せず続行</button>
+        <button id="modalBtnCancel" class="btn btn-outline btn-sm">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 名前を付けてコピー作成モーダル -->
+  <div id="saveAsModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <h3>コピーを作成 (名前を付けて保存)</h3>
+      <div class="form-row" style="margin:10px 0 14px;">
+        <label>新しいプロジェクト名</label>
+        <input id="saveAsNameInput" type="text" />
+      </div>
+      <div class="modal-actions">
+        <button id="saveAsConfirmBtn" class="btn btn-primary btn-sm">コピーを保存</button>
+        <button id="saveAsCancelBtn" class="btn btn-outline btn-sm">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
