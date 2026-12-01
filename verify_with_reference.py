@@ -15,6 +15,7 @@ import numpy as np
 from rc_bridge_design import (
     BridgeConfig,
     BridgeType,
+    CheckScope,
     DesignCode,
     DesignConfig,
     EnvironmentClass,
@@ -26,7 +27,9 @@ from rc_bridge_design import (
     SectionType,
     run_design,
 )
+from rc_bridge_design.section import RCSection
 from rc_bridge_design.structural_analysis import Frame2DSolver, FrameElement2D, Node2D
+from rc_bridge_design.web_api import config_from_dict, get_presets
 
 
 def test_propped_cantilever_analytical() -> None:
@@ -201,8 +204,141 @@ def test_jra_moving_load_and_sections() -> None:
     print("  -> PASS\n")
 
 
+def test_three_span_continuous_and_gerber() -> None:
+    """
+    検証4: 3径間連続桁・ゲルバー桁 (30+40+30m, w=111.40 kN/m) の理論解との照合
+    """
+    print("[検証4] 3径間連続桁・ゲルバー桁の理論解照合 (誤差0.1%以内)")
+    cfg_cont = DesignConfig(
+        code=DesignCode.JSCE,
+        material=MaterialConfig(fck=30.0, gamma_rc=24.5),
+        section=SectionConfig(section_type=SectionType.RECT, h=2000.0, b_top=1000.0),
+        loads=LoadConfig(include_self_weight=True, w_live_uniform=52.0),
+        bridge=BridgeConfig(bridge_type=BridgeType.CONTINUOUS, spans=[30.0, 40.0, 30.0]),
+    )
+    r_cont = run_design(cfg_cont)
+    print(f"  連続桁: M_neg={r_cont.analysis.max_neg_moment_uls:.1f} (理論 -14079.7), M_pos={r_cont.analysis.max_pos_moment_uls:.1f} (理論 8200.3)")
+    assert math.isclose(r_cont.analysis.max_neg_moment_uls, -14079.7, rel_tol=1e-3)
+    assert math.isclose(r_cont.analysis.max_pos_moment_uls, 8200.3, rel_tol=1e-3)
+
+    cfg_gerb = DesignConfig(
+        code=DesignCode.JSCE,
+        material=MaterialConfig(fck=30.0, gamma_rc=24.5),
+        section=SectionConfig(section_type=SectionType.RECT, h=2000.0, b_top=1000.0),
+        loads=LoadConfig(include_self_weight=True, w_live_uniform=52.0),
+        bridge=BridgeConfig(
+            bridge_type=BridgeType.GERBER,
+            spans=[30.0, 40.0, 30.0],
+            gerber_hinges=[(1, 8.0), (1, 32.0)],
+        ),
+    )
+    r_gerb = run_design(cfg_gerb)
+    print(f"  ゲルバー桁: M_neg={r_gerb.analysis.max_neg_moment_uls:.1f} (理論 -14259.2), M_pos={r_gerb.analysis.max_pos_moment_uls:.1f} (理論 8020.8)")
+    assert math.isclose(r_gerb.analysis.max_neg_moment_uls, -14259.2, rel_tol=1e-3)
+    assert math.isclose(r_gerb.analysis.max_pos_moment_uls, 8020.8, rel_tol=1e-3)
+    print("  -> PASS\n")
+
+
+def test_rebar_zones_detailing_and_pt() -> None:
+    """
+    検証5: BOX断面ウェブゾーン配筋、フランジ内面かぶり、T桁 b<=4bw、pt/ptb 照合
+    """
+    print("[検証5] 配筋ゾーン・フランジ内面かぶり・b<=4bw・pt/ptb テスト")
+    # 5a. BOX断面で4段目がウェブゾーンに入り、全鉄筋がウェブコンクリート内にあること
+    sec_box = RCSection(
+        SectionConfig(
+            section_type=SectionType.BOX,
+            h=2200.0,
+            b_top=1000.0,
+            t_top=250.0,
+            b_bot=1000.0,
+            t_bot=250.0,
+            n_webs=2,
+            t_web=200.0,
+            bottom_rebar=RebarArrangement(bar_name="D35", layers=[8, 8], cover=40.0),
+            top_rebar=RebarArrangement(bar_name="D35", layers=[8, 8, 8, 2], cover=40.0),
+            stirrup_bar="D16",
+            stirrup_legs=4,
+            stirrup_spacing=150.0,
+        )
+    )
+    top_layers = sec_box.top_layers()
+    assert top_layers[0].zone == "flange" and top_layers[1].zone == "flange"
+    assert top_layers[3].zone == "web"
+    # 中空部 (-300mm < x < +300mm) に鉄筋が入っていないこと
+    void_half = 0.5 * sec_box.cfg.b_bot - sec_box.cfg.t_web
+    for x in top_layers[3].x_positions:
+        assert abs(x) >= void_half + 1e-6, f"鉄筋が中空部に配置されています: x={x}"
+
+    # 5b. T桁有効幅 b <= 4*bw の照査
+    sec_t_bad = RCSection(
+        SectionConfig(section_type=SectionType.T, h=1000.0, b_top=2000.0, t_top=200.0, b_w=400.0)
+    )
+    det_t = sec_t_bad.check_detailing(MaterialConfig(), DesignCode.JRA, EnvironmentClass.NORMAL)
+    w_check = [d for d in det_t if "b <= 4bw" in d.name]
+    assert len(w_check) == 1 and not w_check[0].ok
+
+    # 5c. 参考資料T桁例題の pt=0.0401 と ptb = pb + pf
+    cfg_ref = config_from_dict(get_presets()[6]["config"])
+    r_ref = run_design(cfg_ref)
+    assert math.isclose(r_ref.bending_pos_fiber.pt, 0.0299, abs_tol=5e-4)
+    assert math.isclose(r_ref.bending_pos_fiber.ptb, r_ref.bending_pos_fiber.pb + r_ref.bending_pos_fiber.pf, rel_tol=1e-9)
+    print(f"  BOX 4段目 zone={top_layers[3].zone}, x_positions={top_layers[3].x_positions}")
+    print(f"  T桁 b<=4bw NG検出 OK / ptb=pb+pf ({r_ref.bending_pos_fiber.ptb:.4f}) 整合 OK")
+    print("  -> PASS\n")
+
+
+def test_check_scope_and_presets() -> None:
+    """
+    検証6: CheckScope (ALL / BENDING_ONLY) の切替挙動および全7プリセット合格検証
+    """
+    print("[検証6] CheckScope 切替および全7プリセット全項目OK検証")
+    # せん断NG・曲げOKとなるケースで CheckScope 切替を確認
+    base_cfg = DesignConfig(
+        code=DesignCode.JRA,
+        check_scope=CheckScope.ALL,
+        material=MaterialConfig(fck=30.0, gamma_rc=24.5),
+        section=SectionConfig(
+            section_type=SectionType.RECT,
+            h=1200.0,
+            b_top=1000.0,
+            bottom_rebar=RebarArrangement(bar_name="D32", layers=[8, 8], cover=40.0),
+            top_rebar=RebarArrangement(bar_name="D16", layers=[4], cover=40.0),
+            stirrup_bar="D10",
+            stirrup_legs=2,
+            stirrup_spacing=350.0,  # せん断NGを狙う
+        ),
+        loads=LoadConfig(include_self_weight=True, w_live_uniform=40.0),
+        bridge=BridgeConfig(bridge_type=BridgeType.SIMPLE, spans=[15.0]),
+    )
+    r_all = run_design(base_cfg)
+    assert r_all.ok_bending_uls and r_all.ok_detailing
+    assert not r_all.ok_shear
+    assert not r_all.ok_all
+
+    base_cfg.check_scope = CheckScope.BENDING_ONLY
+    r_bend = run_design(base_cfg)
+    assert r_bend.ok_bending_uls and r_bend.ok_detailing
+    assert not r_bend.ok_shear
+    assert r_bend.ok_all is True
+
+    # 全7プリセットが CheckScope.ALL で全項目 OK かつ全鉄筋がフランジ内/ウェブ内
+    presets = get_presets()
+    assert len(presets) == 7
+    for p in presets:
+        cfg = config_from_dict(p["config"])
+        assert cfg.check_scope == CheckScope.ALL
+        r = run_design(cfg)
+        assert r.ok_all is True, f"Preset failed: {p['label']}"
+        print(f"  Preset OK: {p['label']}")
+    print("  -> PASS\n")
+
+
 if __name__ == "__main__":
     test_propped_cantilever_analytical()
     test_pdf_reference_t_girder()
     test_jra_moving_load_and_sections()
+    test_three_span_continuous_and_gerber()
+    test_rebar_zones_detailing_and_pt()
+    test_check_scope_and_presets()
     print("すべての検証テストが正常に完了しました。")

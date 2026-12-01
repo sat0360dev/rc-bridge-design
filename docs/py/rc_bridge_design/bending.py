@@ -40,8 +40,43 @@ class BendingCheckResult:
     tensile_steel_strain: float   # 最外引張鉄筋のひずみ (負が引張)
     tensile_steel_yielded: bool   # 引張鉄筋が降伏しているか
     pt: float                     # 引張鉄筋比 As / (bw * d)
-    ptb: float                    # つり合い鉄筋比の目安
-    pt_ok: bool                   # 0.003 <= pt <= 0.75*ptb の目安
+    ptb: float                    # つり合い鉄筋比 (pb + pf)
+    pt_ok: bool                   # 0.003 <= pt <= 0.75*ptb の判定
+    pb: float = 0.0               # 矩形ウェブ相当のつり合い鉄筋比
+    pf: float = 0.0               # 圧縮フランジ寄与分の等価鉄筋比
+
+
+def _calc_reinforcement_ratios(
+    section: RCSection,
+    comp_strips: List[Tuple[float, float, float]],
+    as_tens: float,
+    d_eff: float,
+    fck: float,
+    fcd: float,
+    fyd: float,
+    es: float,
+    eps_cu: float,
+    k1: float,
+    beta: float,
+) -> Tuple[float, float, float, float, bool]:
+    """T形・箱形等の任意圧縮フランジ断面に対する pt, pb, pf, ptb, pt_ok を算定"""
+    bw = section.b_web_total
+    if bw <= 0.0 or d_eff <= 0.0 or fyd <= 0.0:
+        return 0.0, 0.0, 0.0, 0.0, False
+    pt = as_tens / (bw * d_eff)
+    alpha_b = min(0.88 - 0.004 * fck, 0.68)
+    xb_ratio = eps_cu / (eps_cu + fyd / es)
+    pb = alpha_b * xb_ratio * (fcd / fyd)
+
+    pf = 0.0
+    if len(comp_strips) >= 2 and comp_strips[0][2] > bw:
+        t_comp = comp_strips[0][1] - comp_strips[0][0]
+        t_eff = min(t_comp, beta * xb_ratio * d_eff)
+        pf = (k1 * fcd * (comp_strips[0][2] - bw) * t_eff) / (fyd * bw * d_eff)
+
+    ptb = pb + pf
+    pt_ok = (pt >= 0.003) and (pt <= 0.75 * ptb)
+    return pt, pb, pf, ptb, pt_ok
 
 
 def _transformed_section_data(section: RCSection, positive: bool):
@@ -183,16 +218,12 @@ def calc_ultimate_moment_fiber(
 
     # 鉄筋比・つり合い鉄筋比チェック
     fyd = fyk / gamma_s
-    eps_y = fyd / es
-    bw = section.b_web_total
-    pt = as_tens / (bw * d_eff) if (bw * d_eff) > 0 else 0.0
-    alpha_b = min(0.88 - 0.004 * fck, 0.68)
     fcd = fck / gamma_c
-    # 単鉄筋矩形基準のつり合い鉄筋比 + フランジ寄与の概算
-    pb_rect = alpha_b * (eps_cu / (eps_cu + eps_y)) * (fcd / fyd)
-    b_comp = comp_strips[0][2]
-    ptb = pb_rect * (b_comp / bw) if bw > 0 else pb_rect
-    pt_ok = (pt >= 0.003) and (pt <= 0.75 * ptb)
+    eps_y = fyd / es
+    k1, beta = concrete_k1_beta(fck, code_str)
+    pt, pb, pf, ptb, pt_ok = _calc_reinforcement_ratios(
+        section, comp_strips, as_tens, d_eff, fck, fcd, fyd, es, eps_cu, k1, beta
+    )
 
     return BendingCheckResult(
         direction="正曲げ (下側引張)" if positive else "負曲げ (上側引張)",
@@ -210,6 +241,8 @@ def calc_ultimate_moment_fiber(
         pt=pt,
         ptb=ptb,
         pt_ok=pt_ok,
+        pb=pb,
+        pf=pf,
     )
 
 
@@ -302,12 +335,9 @@ def calc_ultimate_moment_stress_block(
 
     eps_y = fyd / es
     eps_s_outer = eps_cu * (x_sol - d_eff) / x_sol
-    bw = section.b_web_total
-    pt = as_tens / (bw * d_eff) if (bw * d_eff) > 0 else 0.0
-    alpha_b = min(0.88 - 0.004 * fck, 0.68)
-    pb_rect = alpha_b * (eps_cu / (eps_cu + eps_y)) * (fcd / fyd)
-    b_comp = comp_strips[0][2]
-    ptb = pb_rect * (b_comp / bw) if bw > 0 else pb_rect
+    pt, pb, pf, ptb, pt_ok = _calc_reinforcement_ratios(
+        section, comp_strips, as_tens, d_eff, fck, fcd, fyd, es, eps_cu, k1, beta
+    )
 
     return BendingCheckResult(
         direction="正曲げ (下側引張)" if positive else "負曲げ (上側引張)",
@@ -324,7 +354,9 @@ def calc_ultimate_moment_stress_block(
         tensile_steel_yielded=(abs(eps_s_outer) >= eps_y * 0.999),
         pt=pt,
         ptb=ptb,
-        pt_ok=(0.003 <= pt <= 0.75 * ptb),
+        pt_ok=pt_ok,
+        pb=pb,
+        pf=pf,
     )
 
 

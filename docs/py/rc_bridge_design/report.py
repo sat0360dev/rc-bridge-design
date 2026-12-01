@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Any, Optional
 
 from .bending import calc_moment_curvature
-from .config import SectionType
+from .config import CheckScope, SectionType
 from .runner import DesignResult
 from .section import RCSection
 
@@ -55,10 +55,14 @@ def generate_markdown_report(result: DesignResult, filepath: Optional[str] = Non
     sec = result.section_midspan
     ana = result.analysis
 
+    is_bend_only = (result.check_scope == CheckScope.BENDING_ONLY)
+    scope_label = "曲げ主体 (終局曲げ + 構造細目のみ判定)" if is_bend_only else "全項目 (終局曲げ + 構造細目 + せん断 + 使用限界状態)"
+
     lines = []
     lines.append(f"# {cfg.project_name} — RC桁橋 構造計算書")
     lines.append("")
     lines.append(f"- **準拠基準モード**: `{cfg.code.value}` (道路橋示方書 / コンクリート標準示方書)")
+    lines.append(f"- **照査範囲**: `{result.check_scope.value}` ({scope_label})")
     lines.append(f"- **構造形式**: `{cfg.bridge.bridge_type.value}` / スパン割: `{cfg.bridge.spans}` m (橋長 {sum(cfg.bridge.spans):.2f} m)")
     lines.append(f"- **断面形状**: `{cfg.section.section_type.value}` / 桁高 `h = {sec.h:.0f}` mm"
                  + (f" (支点上変断面 `h_sup = {result.section_support.h:.0f}` mm)" if cfg.bridge.variable_depth else ""))
@@ -68,20 +72,37 @@ def generate_markdown_report(result: DesignResult, filepath: Optional[str] = Non
     # 総合判定サマリー
     lines.append("## 1. 総合照査結果サマリー")
     lines.append("")
+    lines.append(f"> 照査範囲: **{scope_label}**")
+    lines.append("")
     lines.append("| 照査項目 | 判定 | 備考 |")
     lines.append("| :--- | :---: | :--- |")
-    lines.append(f"| 終局曲げ照査 (正・負曲げ) | {_status(result.ok_bending_uls)} | "
+    lines.append(f"| 終局曲げ照査 (正・負曲げ + 鉄筋比) | {_status(result.ok_bending_uls)} | "
                  f"正曲げ比={result.bending_pos_fiber.ratio:.3f}"
                  + (f", 負曲げ比={result.bending_neg_fiber.ratio:.3f}" if result.bending_neg_fiber else "") + " |")
     lines.append(f"| 構造細目 (かぶり・あき・最小厚) | {_status(result.ok_detailing)} | "
                  f"{sum(1 for d in result.detailing_checks if d.ok)}/{len(result.detailing_checks)} 項目適合 |")
-    lines.append(f"| せん断照査 (耐力・斜め圧縮・細目) | {_status(result.ok_shear)} | "
+    shear_status_str = f"参考 (判定対象外: {_status(result.ok_shear)})" if is_bend_only else _status(result.ok_shear)
+    sls_status_str = f"参考 (判定対象外: {_status(result.ok_sls)})" if is_bend_only else _status(result.ok_sls)
+    lines.append(f"| せん断照査 (耐力・斜め圧縮・細目) | {shear_status_str} | "
                  f"せん断比={result.shear_check.shear_ratio:.3f}, 斜め圧縮比={result.shear_check.web_crush_ratio:.3f} |")
-    lines.append(f"| 使用限界状態 (応力度・ひび割れ・たわみ) | {_status(result.ok_sls)} | "
+    lines.append(f"| 使用限界状態 (応力度・ひび割れ・たわみ) | {sls_status_str} | "
                  f"正曲げw={result.sls_pos.crack_width_mm:.3f}mm (wa={result.sls_pos.allowable_crack_width_mm:.3f}mm), "
                  f"たわみ={result.deflection_check.delta_live_mm:.1f}mm |")
-    lines.append(f"| **全項目総合判定** | {_status(result.ok_all)} | コンクリート体積 {ana.total_concrete_volume_m3:.2f} m³ |")
+    lines.append(f"| **総合判定** | {_status(result.ok_all)} | コンクリート体積 {ana.total_concrete_volume_m3:.2f} m³ |")
     lines.append("")
+
+    # 活荷重の載荷方法記述
+    lcfg = cfg.loads
+    if lcfg.use_moving_live_load:
+        live_desc = (
+            f"全径間一様載荷に加え、径間組合せ載荷(市松載荷)および主荷重 p1={lcfg.p1_load:.1f} kN/m"
+            f"(載荷長 D={lcfg.p1_length:.1f} m, 衝撃係数 i={lcfg.impact_factor:.2f}) の移動載荷による包絡値"
+        )
+    else:
+        live_desc = (
+            f"上載荷重 {lcfg.w_live_uniform:.1f} kN/m を全径間に一様載荷"
+            f"（径間ごとの市松載荷・移動載荷は考慮しない）"
+        )
 
     # 設計条件
     lines.append("## 2. 設計条件・材料特性・安全係数")
@@ -96,6 +117,7 @@ def generate_markdown_report(result: DesignResult, filepath: Optional[str] = Non
     lines.append(f"| 粗骨材最大寸法 Gmax | {mat.g_max:.1f} | mm |")
     lines.append(f"| 平均桁自重 (自動計算) | {ana.avg_self_weight_kn_m:.2f} | kN/m |")
     lines.append(f"| 付加死荷重 / 上載活荷重 | {cfg.loads.w_dead_extra:.2f} / {cfg.loads.w_live_uniform:.2f} | kN/m |")
+    lines.append(f"| 活荷重の載荷方法 | {live_desc} | - |")
     lines.append(f"| 荷重係数 (自重 γfd1 / 付加 γfd2 / 活荷重 γfl) | {fac.gamma_fd1:.2f} / {fac.gamma_fd2:.2f} / {fac.gamma_fl:.2f} | - |")
     lines.append(f"| 材料・部材・抵抗係数 (γc / γs / γb / φb / φs) | {fac.gamma_c:.2f} / {fac.gamma_s:.2f} / {fac.gamma_b_bending:.2f} / {fac.phi_b:.2f} / {fac.phi_s:.2f} | - |")
     lines.append(f"| 構造解析係数 γa / 構造物係数 γi | {fac.gamma_a:.2f} / {fac.gamma_i:.2f} | - |")
@@ -126,6 +148,8 @@ def generate_markdown_report(result: DesignResult, filepath: Optional[str] = Non
     # 構造解析結果
     lines.append("## 4. 構造解析結果 (2D骨組FEM)")
     lines.append("")
+    lines.append(f"- **載荷条件**: {live_desc}")
+    lines.append("")
     lines.append("| 断面力・変位 | 最大値 | 発生位置 x | 備考 |")
     lines.append("| :--- | ---: | ---: | :--- |")
     lines.append(f"| ULS 最大正曲げモーメント Md(+) | {ana.max_pos_moment_uls:.1f} kN·m | {ana.max_pos_moment_x:.2f} m | 下側引張 |")
@@ -148,7 +172,17 @@ def generate_markdown_report(result: DesignResult, filepath: Optional[str] = Non
             f"{b.m_ud_knm:.1f} | {b.neutral_axis_x_mm:.1f} | {b.ratio:.3f} | {_status(b.ok)} |"
         )
     lines.append("")
-
+    lines.append("### 引張鉄筋比・つり合い鉄筋比照査 (`0.003 <= pt <= 0.75 * ptb`, `ptb = pb + pf`)")
+    lines.append("")
+    lines.append("| 照査ケース | pt = As/(bw·d) | pb | pf (フランジ) | ptb | 上限 0.75·ptb | 判定 |")
+    lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | :---: |")
+    for b in [result.bending_pos_fiber, result.bending_neg_fiber]:
+        if b is None:
+            continue
+        lines.append(
+            f"| {b.direction} | {b.pt:.5f} | {b.pb:.5f} | {b.pf:.5f} | {b.ptb:.5f} | {0.75 * b.ptb:.5f} | {_status(b.pt_ok)} |"
+        )
+    lines.append("")
     # せん断照査
     sh = result.shear_check
     lines.append("## 6. せん断照査")
@@ -299,15 +333,16 @@ def plot_section(section: RCSection, filepath: str, title: str = "RC主桁 断�
             )
             ax.add_patch(rect)
 
-    # 鉄筋描画
+    # 鉄筋描画 (section.py で算出した x_positions を使用)
     for layer in section.all_rebar_layers():
         y_plot = h - layer.y_from_top
-        cnt = layer.count
-        if cnt == 1:
+        if layer.x_positions:
+            xs = list(layer.x_positions)
+        elif layer.count == 1:
             xs = [0.0]
         else:
-            span_w = (cnt - 1) * layer.center_h_spacing
-            xs = np.linspace(-span_w / 2.0, span_w / 2.0, cnt)
+            span_w = (layer.count - 1) * layer.center_h_spacing
+            xs = np.linspace(-span_w / 2.0, span_w / 2.0, layer.count)
         color = "#d62728" if layer.side == "bottom" else "#1f77b4"
         for rx in xs:
             circ = patches.Circle((float(rx), y_plot), radius=layer.bar_dia / 2.0, facecolor=color, edgecolor="black", lw=0.6)

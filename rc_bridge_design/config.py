@@ -48,6 +48,12 @@ class EnvironmentClass(str, Enum):
     SEVERE = "SEVERE"        # 特に厳しい腐食性環境 (wa = 0.0035c)
 
 
+class CheckScope(str, Enum):
+    """照査範囲の設定"""
+    ALL = "ALL"                    # 全項目照査: 終局曲げ + 構造細目 + せん断 + 使用限界状態
+    BENDING_ONLY = "BENDING_ONLY"  # 曲げ主体: 終局曲げ + 軸方向鉄筋の構造細目のみで合否判定 (せん断・SLSは参考表示)
+
+
 @dataclass
 class MaterialConfig:
     """材料特性の設定"""
@@ -249,6 +255,7 @@ class DesignConfig:
     project_name: str = "RC桁橋 設計計算"
     code: DesignCode = DesignCode.JRA
     environment: EnvironmentClass = EnvironmentClass.NORMAL
+    check_scope: CheckScope = CheckScope.ALL
     material: MaterialConfig = field(default_factory=MaterialConfig)
     factors: Optional[SafetyFactors] = None
     section: SectionConfig = field(default_factory=SectionConfig)

@@ -21,7 +21,7 @@ from .bending import (
     calc_ultimate_moment_fiber,
     calc_ultimate_moment_stress_block,
 )
-from .config import DesignConfig
+from .config import CheckScope, DesignConfig
 from .section import DetailingCheckItem, RCSection
 from .serviceability import (
     DeflectionCheckResult,
@@ -60,6 +60,7 @@ class DesignResult:
     anchorage: AnchorageResult
 
     # 総合判定
+    check_scope: CheckScope
     ok_bending_uls: bool
     ok_detailing: bool
     ok_shear: bool
@@ -115,10 +116,16 @@ def run_design(cfg: DesignConfig) -> DesignResult:
     # 6. 付着・定着
     anch = calc_anchorage(cfg, sec_mid)
 
-    ok_bend = b_pos_fiber.ok and (b_neg_fiber.ok if b_neg_fiber is not None else True)
+    ok_bend = (
+        (b_pos_fiber.ok and b_pos_fiber.pt_ok)
+        and ((b_neg_fiber.ok and b_neg_fiber.pt_ok) if b_neg_fiber is not None else True)
+    )
     ok_det = all(item.ok for item in detailing)
     ok_sls = sls_pos.ok and (sls_neg.ok if sls_neg is not None else True) and defl_res.ok
-    ok_all = ok_bend and ok_det and shear_res.ok and ok_sls
+    if cfg.check_scope == CheckScope.BENDING_ONLY:
+        ok_all = ok_bend and ok_det
+    else:
+        ok_all = ok_bend and ok_det and shear_res.ok and ok_sls
 
     return DesignResult(
         config=cfg,
@@ -135,6 +142,7 @@ def run_design(cfg: DesignConfig) -> DesignResult:
         sls_neg=sls_neg,
         deflection_check=defl_res,
         anchorage=anch,
+        check_scope=cfg.check_scope,
         ok_bending_uls=ok_bend,
         ok_detailing=ok_det,
         ok_shear=shear_res.ok,

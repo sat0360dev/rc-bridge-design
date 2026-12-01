@@ -102,6 +102,7 @@
       project_name: $("project_name").value.trim() || "RC桁橋 設計計算",
       code: $("code").value,
       environment: $("environment").value,
+      check_scope: $("check_scope").value || "ALL",
       material: {
         fck: num("fck", 30),
         steel_grade: $("steel_grade").value,
@@ -138,11 +139,13 @@
           bar_name: $("bot_bar").value,
           layers: $("bot_layers").value,
           cover: num("bot_cover", 40),
+          vertical_clear_spacing: $("bot_layers").dataset.vclear ? parseFloat($("bot_layers").dataset.vclear) : null,
         },
         top_rebar: {
           bar_name: $("top_bar").value,
           layers: $("top_layers").value,
           cover: num("top_cover", 40),
+          vertical_clear_spacing: $("top_layers").dataset.vclear ? parseFloat($("top_layers").dataset.vclear) : null,
         },
         stirrup_bar: $("stirrup_bar").value,
         stirrup_legs: parseInt($("stirrup_legs").value, 10) || 2,
@@ -177,6 +180,7 @@
     $("project_name").value = cfg.project_name || "";
     $("code").value = cfg.code || "JRA";
     $("environment").value = cfg.environment || "NORMAL";
+    $("check_scope").value = cfg.check_scope || "ALL";
 
     const m = cfg.material || {};
     $("fck").value = m.fck ?? 30;
@@ -202,11 +206,13 @@
     $("bot_bar").value = br.bar_name || "D35";
     $("bot_layers").value = Array.isArray(br.layers) ? br.layers.join(", ") : (br.layers || "");
     $("bot_cover").value = br.cover ?? 40;
+    $("bot_layers").dataset.vclear = br.vertical_clear_spacing != null ? String(br.vertical_clear_spacing) : "";
 
     const tr = s.top_rebar || {};
     $("top_bar").value = tr.bar_name || "D35";
     $("top_layers").value = Array.isArray(tr.layers) ? tr.layers.join(", ") : (tr.layers || "");
     $("top_cover").value = tr.cover ?? 40;
+    $("top_layers").dataset.vclear = tr.vertical_clear_spacing != null ? String(tr.vertical_clear_spacing) : "";
 
     $("stirrup_bar").value = s.stirrup_bar || "D16";
     $("stirrup_legs").value = s.stirrup_legs ?? 4;
@@ -316,15 +322,101 @@
       const spec = REBAR_SPEC[arr.bar_name] || REBAR_SPEC.D32;
       const d_bar = spec.dia;
       const cover = Math.max(0, arr.cover || 0);
-      const v_clear = Math.max(20, d_bar);
-      const avail_w = side === "top" ? b_top : (s.section_type === "RECT" ? b_top : (s.section_type === "T" ? b_w : b_bot));
+      const v_clear = arr.vertical_clear_spacing != null ? arr.vertical_clear_spacing : Math.max(20, d_bar);
 
       return counts.map((cnt, idx) => {
         const dist = cover + d_st + 0.5 * d_bar + idx * (d_bar + v_clear);
         const y_from_top = side === "top" ? dist : h - dist;
-        const inner_w = avail_w - 2 * (cover + d_st);
-        const clear_h = cnt > 1 ? (inner_w - cnt * d_bar) / (cnt - 1) : inner_w - d_bar;
-        const center_h = cnt > 1 ? clear_h + d_bar : inner_w;
+        const y_upper = y_from_top - 0.5 * d_bar;
+        const y_lower = y_from_top + 0.5 * d_bar;
+
+        let zone = "flange";
+        let avail_w = b_top;
+        if (s.section_type === "RECT") {
+          zone = "flange";
+          avail_w = b_top;
+        } else if (s.section_type === "T") {
+          if (side === "bottom") {
+            zone = "web";
+            avail_w = b_w;
+          } else if (y_lower <= t_top + 1e-9) {
+            zone = "flange";
+            avail_w = b_top;
+          } else {
+            zone = "web";
+            avail_w = b_w;
+          }
+        } else if (s.section_type === "I") {
+          if (side === "top") {
+            zone = y_lower <= t_top + 1e-9 ? "flange" : "web";
+            avail_w = zone === "flange" ? b_top : b_w;
+          } else {
+            zone = y_upper >= h - t_bot - 1e-9 ? "flange" : "web";
+            avail_w = zone === "flange" ? b_bot : b_w;
+          }
+        } else {
+          // BOX
+          if (side === "top") {
+            zone = y_lower <= t_top + 1e-9 ? "flange" : "web";
+            avail_w = zone === "flange" ? b_top : t_web;
+          } else {
+            zone = y_upper >= h - t_bot - 1e-9 ? "flange" : "web";
+            avail_w = zone === "flange" ? b_bot : t_web;
+          }
+        }
+
+        let clear_h = 0;
+        let center_h = 0;
+        let x_positions = [];
+
+        if (s.section_type === "BOX" && zone === "web") {
+          const web_centers = n_webs === 1
+            ? [0.0]
+            : Array.from({ length: n_webs }, (_, k) => {
+                const lc = -0.5 * b_bot + 0.5 * t_web;
+                const rc = 0.5 * b_bot - 0.5 * t_web;
+                return lc + (k * (rc - lc)) / (n_webs - 1);
+              });
+          const base = Math.floor(cnt / n_webs);
+          const rem = cnt % n_webs;
+          const n_max = Math.ceil(cnt / n_webs);
+          const inner_w = t_web - 2 * (cover + d_st);
+          if (n_max > 1) {
+            clear_h = (inner_w - n_max * d_bar) / (n_max - 1);
+            center_h = clear_h + d_bar;
+          } else {
+            clear_h = inner_w - d_bar;
+            center_h = inner_w;
+          }
+          web_centers.forEach((wc, k) => {
+            const nk = base + (k < rem ? 1 : 0);
+            if (nk <= 0) return;
+            if (nk === 1) {
+              x_positions.push(wc);
+            } else {
+              const ch_k = (inner_w - nk * d_bar) / (nk - 1) + d_bar;
+              const span_k = (nk - 1) * ch_k;
+              for (let i = 0; i < nk; i++) {
+                x_positions.push(wc - 0.5 * span_k + i * ch_k);
+              }
+            }
+          });
+        } else {
+          const inner_w = avail_w - 2 * (cover + d_st);
+          if (cnt > 1) {
+            clear_h = (inner_w - cnt * d_bar) / (cnt - 1);
+            center_h = clear_h + d_bar;
+            const span_w = (cnt - 1) * center_h;
+            for (let i = 0; i < cnt; i++) {
+              x_positions.push(-0.5 * span_w + i * center_h);
+            }
+          } else {
+            clear_h = inner_w - d_bar;
+            center_h = inner_w;
+            x_positions = [0.0];
+          }
+        }
+
         return {
           side,
           layer_index: idx,
@@ -334,6 +426,8 @@
           area: cnt * spec.area,
           y_from_top,
           center_h_spacing: Math.max(d_bar, center_h),
+          zone,
+          x_positions,
         };
       });
     };
@@ -405,14 +499,21 @@
       shapes += `<text x="${W - pad + 14}" y="${naY + 4}" font-size="10" fill="#0369a1" font-weight="700">x=${neutralAxisX.toFixed(1)}mm</text>`;
     }
 
-    // 鉄筋描画
+    // 鉄筋描画 (x_positions を使用)
     for (const l of g.rebar_layers) {
       const ry = topY + l.y_from_top * scale;
       const r = Math.max(2.3, (l.bar_dia * scale) / 2);
       const color = l.side === "bottom" ? "#dc2626" : "#2563eb";
-      const spanW = (l.count - 1) * l.center_h_spacing * scale;
-      for (let i = 0; i < l.count; i++) {
-        const rx = l.count === 1 ? cx : cx - spanW / 2 + (spanW * i) / (l.count - 1);
+      const xs = (l.x_positions && l.x_positions.length)
+        ? l.x_positions
+        : (l.count === 1
+            ? [0]
+            : Array.from({ length: l.count }, (_, i) => {
+                const spanW = (l.count - 1) * l.center_h_spacing;
+                return -spanW / 2 + (spanW * i) / (l.count - 1);
+              }));
+      for (const xMm of xs) {
+        const rx = cx + xMm * scale;
         shapes += `<circle cx="${rx}" cy="${ry}" r="${r}" fill="${color}" stroke="#0f172a" stroke-width="0.6"/>`;
       }
     }
@@ -840,22 +941,23 @@
     const slsN = data.serviceability.neg;
     const df = data.serviceability.deflection;
 
+    const isBendOnly = (sum.check_scope || data.config.check_scope) === "BENDING_ONLY";
     setKpi("kpiOverall", sum.ok_all ? "OK" : "NG", sum.ok_all);
-    setKpi("kpiPosBend", bp.ratio.toFixed(3), bp.ok);
+    setKpi("kpiPosBend", bp.ratio.toFixed(3), bp.ok && bp.pt_ok);
     if (bn) {
-      setKpi("kpiNegBend", bn.ratio.toFixed(3), bn.ok);
+      setKpi("kpiNegBend", bn.ratio.toFixed(3), bn.ok && bn.pt_ok);
     } else {
       setKpi("kpiNegBend", "—", true);
     }
-    setKpi("kpiShear", sh.shear_ratio.toFixed(3), sh.ok);
+    setKpi("kpiShear", `${sh.shear_ratio.toFixed(3)}${isBendOnly ? " (参考)" : ""}`, isBendOnly ? null : sh.ok);
 
     const worstSls = slsN && slsN.crack_width_mm > slsP.crack_width_mm ? slsN : slsP;
     setKpi(
       "kpiCrack",
-      `${worstSls.crack_width_mm.toFixed(3)} mm`,
-      slsP.ok_crack && (!slsN || slsN.ok_crack)
+      `${worstSls.crack_width_mm.toFixed(3)} mm${isBendOnly ? " (参考)" : ""}`,
+      isBendOnly ? null : (slsP.ok_crack && (!slsN || slsN.ok_crack))
     );
-    setKpi("kpiDefl", `${df.delta_live_mm.toFixed(1)} mm`, df.ok);
+    setKpi("kpiDefl", `${df.delta_live_mm.toFixed(1)} mm${isBendOnly ? " (参考)" : ""}`, isBendOnly ? null : df.ok);
     setKpi("kpiVol", `${sum.total_concrete_volume_m3.toFixed(1)} m³`, null);
 
     renderSectionSvgFromGeom(data.section_geom, bp.neutral_axis_x_mm);
@@ -876,14 +978,15 @@
     const slsN = data.serviceability.neg;
     const df = data.serviceability.deflection;
 
+    const isBendOnly = (data.summary.check_scope || data.config.check_scope) === "BENDING_ONLY";
     const items = [
-      { label: "終局正曲げ (γi·Md+ / Mud+)", ratio: bp.ratio, ok: bp.ok },
-      ...(bn ? [{ label: "終局負曲げ (γi·|Md-| / Mud-)", ratio: bn.ratio, ok: bn.ok }] : []),
-      { label: "せん断耐力 (γi·|Vd| / Vud)", ratio: sh.shear_ratio, ok: sh.ok_strength },
-      { label: "斜め圧縮破壊 (γi·|Vd| / Vwcd)", ratio: sh.web_crush_ratio, ok: sh.ok_web_crush },
-      { label: "正曲げひび割れ幅 (w / wa)", ratio: slsP.crack_width_mm / slsP.allowable_crack_width_mm, ok: slsP.ok_crack },
-      ...(slsN ? [{ label: "負曲げひび割れ幅 (w / wa)", ratio: slsN.crack_width_mm / slsN.allowable_crack_width_mm, ok: slsN.ok_crack }] : []),
-      { label: "活荷重たわみ (δL / δa)", ratio: df.ratio, ok: df.ok },
+      { label: "終局正曲げ (γi·Md+ / Mud+)", ratio: bp.ratio, ok: bp.ok && bp.pt_ok },
+      ...(bn ? [{ label: "終局負曲げ (γi·|Md-| / Mud-)", ratio: bn.ratio, ok: bn.ok && bn.pt_ok }] : []),
+      { label: `せん断耐力 (γi·|Vd| / Vud)${isBendOnly ? " [参考]" : ""}`, ratio: sh.shear_ratio, ok: sh.ok_strength },
+      { label: `斜め圧縮破壊 (γi·|Vd| / Vwcd)${isBendOnly ? " [参考]" : ""}`, ratio: sh.web_crush_ratio, ok: sh.ok_web_crush },
+      { label: `正曲げひび割れ幅 (w / wa)${isBendOnly ? " [参考]" : ""}`, ratio: slsP.crack_width_mm / slsP.allowable_crack_width_mm, ok: slsP.ok_crack },
+      ...(slsN ? [{ label: `負曲げひび割れ幅 (w / wa)${isBendOnly ? " [参考]" : ""}`, ratio: slsN.crack_width_mm / slsN.allowable_crack_width_mm, ok: slsN.ok_crack }] : []),
+      { label: `活荷重たわみ (δL / δa)${isBendOnly ? " [参考]" : ""}`, ratio: df.ratio, ok: df.ok },
     ];
 
     $("checkBarsWrap").innerHTML = items.map((it) => {
@@ -902,25 +1005,27 @@
   }
 
   function renderChecksTables(data) {
+    const isBendOnly = (data.summary.check_scope || data.config.check_scope) === "BENDING_ONLY";
+    const refTag = isBendOnly ? ` <span class="pill">参考 (判定対象外)</span>` : "";
     const bends = [data.bending.pos_fiber, data.bending.pos_block, data.bending.neg_fiber, data.bending.neg_block].filter(Boolean);
     const sh = data.shear;
     const slsList = [data.serviceability.pos, data.serviceability.neg].filter(Boolean);
 
     let html = `<h4 style="margin:4px 0 6px; font-size:12px;">終局曲げ照査 (ファイバー法 / 等価応力ブロック法)</h4>
-      <table class="data-table"><thead><tr><th>ケース</th><th>手法</th><th class="num">|Md| (kN·m)</th><th class="num">Mud (kN·m)</th><th class="num">x (mm)</th><th class="num">照査比</th><th>判定</th></tr></thead><tbody>`;
+      <table class="data-table"><thead><tr><th>ケース</th><th>手法</th><th class="num">|Md| (kN·m)</th><th class="num">Mud (kN·m)</th><th class="num">x (mm)</th><th class="num">照査比</th><th class="num">pt / 0.75ptb</th><th>判定</th></tr></thead><tbody>`;
     for (const b of bends) {
-      html += `<tr><td>${b.direction}</td><td>${b.method}</td><td class="num">${b.m_d_knm.toFixed(1)}</td><td class="num">${b.m_ud_knm.toFixed(1)}</td><td class="num">${b.neutral_axis_x_mm.toFixed(1)}</td><td class="num">${b.ratio.toFixed(3)}</td><td>${badgeHtml(b.ok)}</td></tr>`;
+      html += `<tr><td>${b.direction}</td><td>${b.method}</td><td class="num">${b.m_d_knm.toFixed(1)}</td><td class="num">${b.m_ud_knm.toFixed(1)}</td><td class="num">${b.neutral_axis_x_mm.toFixed(1)}</td><td class="num">${b.ratio.toFixed(3)}</td><td class="num">${b.pt.toFixed(4)} / ${(0.75 * b.ptb).toFixed(4)}</td><td>${badgeHtml(b.ok && b.pt_ok)}</td></tr>`;
     }
     html += `</tbody></table>`;
 
-    html += `<h4 style="margin:14px 0 6px; font-size:12px;">せん断照査 (${sh.code})</h4>
+    html += `<h4 style="margin:14px 0 6px; font-size:12px;">せん断照査 (${sh.code})${refTag}</h4>
       <table class="data-table"><thead><tr><th>項目</th><th class="num">作用 / 実際値</th><th class="num">耐力 / 規定値</th><th>判定</th></tr></thead><tbody>
       <tr><td>せん断耐力 (Vcd=${sh.v_cd_kn.toFixed(1)} + Vsd=${sh.v_sd_kn.toFixed(1)} kN)</td><td class="num">${sh.v_design_demand_kn.toFixed(1)} kN</td><td class="num">${sh.v_ud_kn.toFixed(1)} kN</td><td>${badgeHtml(sh.ok_strength)}</td></tr>
       <tr><td>斜め圧縮破壊上限 Vwcd</td><td class="num">${sh.v_design_demand_kn.toFixed(1)} kN</td><td class="num">${sh.v_wcd_kn.toFixed(1)} kN</td><td>${badgeHtml(sh.ok_web_crush)}</td></tr>
       <tr><td>スターラップ間隔 (${sh.stirrup_bar}×${sh.stirrup_legs}本組, pw=${(sh.pw_actual * 100).toFixed(3)}%)</td><td class="num">${sh.stirrup_spacing_mm} mm</td><td class="num">&le; ${sh.max_spacing_by_detail_mm.toFixed(1)} mm</td><td>${badgeHtml(sh.ok_detailing)}</td></tr>
       </tbody></table>`;
 
-    html += `<h4 style="margin:14px 0 6px; font-size:12px;">使用限界状態 (限界状態1: 応力度・ひび割れ幅)</h4>
+    html += `<h4 style="margin:14px 0 6px; font-size:12px;">使用限界状態 (限界状態1: 応力度・ひび割れ幅)${refTag}</h4>
       <table class="data-table"><thead><tr><th>ケース</th><th class="num">σc / σca (MPa)</th><th class="num">σs / σsa (MPa)</th><th class="num">w / wa (mm)</th><th>判定</th></tr></thead><tbody>`;
     for (const s of slsList) {
       html += `<tr><td>${s.direction}</td><td class="num">${s.sigma_c_mpa.toFixed(2)} / ${s.sigma_ca_mpa.toFixed(1)}</td><td class="num">${s.sigma_s_mpa.toFixed(1)} / ${s.sigma_sa_mpa.toFixed(1)}</td><td class="num">${s.crack_width_mm.toFixed(3)} / ${s.allowable_crack_width_mm.toFixed(3)}</td><td>${badgeHtml(s.ok)}</td></tr>`;
@@ -1171,15 +1276,16 @@
     }
 
     let html = `<table class="data-table"><thead><tr>
-      <th style="width:34px;">比較</th><th>案</th><th class="num">桁高 (mm)</th><th class="num">コンクリート (m³)</th>
+      <th style="width:34px;">比較</th><th>案</th><th>照査範囲</th><th class="num">桁高 (mm)</th><th class="num">コンクリート (m³)</th>
       <th class="num">Md(+) (kN·m)</th><th class="num">Md(-) (kN·m)</th>
       <th class="num">正曲げ比</th><th class="num">負曲げ比</th><th class="num">せん断比</th>
-      <th class="num">δL (mm)</th><th>曲げ+細目</th><th>全照査</th>
+      <th class="num">δL (mm)</th><th>曲げ+細目</th><th>総合判定</th>
     </tr></thead><tbody>`;
 
     ordered.forEach((it) => {
       const r = it.result;
       const c = r.config;
+      const scope = (r.summary.check_scope || c.check_scope || "ALL") === "BENDING_ONLY" ? "曲げのみ" : "全項目";
       const hStr = c.bridge.variable_depth && c.bridge.h_support ? `${c.section.h}~${c.bridge.h_support}` : `${c.section.h}`;
       const bp = r.bending.pos_fiber;
       const bn = r.bending.neg_fiber;
@@ -1188,6 +1294,7 @@
       html += `<tr class="${it.checked ? "" : "compare-unchecked"}">
         <td><input type="checkbox" class="compare-chk" data-kind="${it.kind}" data-id="${it.id}" ${it.checked ? "checked" : ""} /></td>
         <td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${color};margin-right:6px;"></span>${it.name}</td>
+        <td>${scope}</td>
         <td class="num">${hStr}</td>
         <td class="num">${r.summary.total_concrete_volume_m3.toFixed(1)}</td>
         <td class="num">${r.analysis.max_pos_moment_uls.toFixed(0)}</td>

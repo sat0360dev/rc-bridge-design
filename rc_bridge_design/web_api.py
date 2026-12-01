@@ -13,6 +13,7 @@ from .bending import calc_moment_curvature
 from .config import (
     BridgeConfig,
     BridgeType,
+    CheckScope,
     DesignCode,
     DesignConfig,
     EnvironmentClass,
@@ -66,6 +67,7 @@ def config_from_dict(d: Dict[str, Any]) -> DesignConfig:
     """フロントエンドからのJSON辞書を DesignConfig に変換"""
     code = DesignCode(str(d.get("code", "JRA")).upper())
     env = EnvironmentClass(str(d.get("environment", "NORMAL")).upper())
+    check_scope = CheckScope(str(d.get("check_scope", "ALL")).upper())
 
     mat_d = d.get("material", {})
     material = MaterialConfig(
@@ -181,6 +183,7 @@ def config_from_dict(d: Dict[str, Any]) -> DesignConfig:
         project_name=str(d.get("project_name", "RC桁橋 設計計算")),
         code=code,
         environment=env,
+        check_scope=check_scope,
         material=material,
         factors=factors,
         section=section,
@@ -196,6 +199,7 @@ def config_to_dict(cfg: DesignConfig) -> Dict[str, Any]:
         "project_name": cfg.project_name,
         "code": cfg.code.value,
         "environment": cfg.environment.value,
+        "check_scope": cfg.check_scope.value,
         "fiber_divisions": cfg.fiber_divisions,
         "material": {
             "fck": cfg.material.fck,
@@ -300,6 +304,8 @@ def _serialize_bending(b) -> Dict[str, Any] | None:
         "tensile_steel_strain": float(b.tensile_steel_strain),
         "tensile_steel_yielded": bool(b.tensile_steel_yielded),
         "pt": round(b.pt, 5),
+        "pb": round(b.pb, 5),
+        "pf": round(b.pf, 5),
         "ptb": round(b.ptb, 5),
         "pt_ok": bool(b.pt_ok),
     }
@@ -359,6 +365,8 @@ def run_and_serialize(cfg: DesignConfig, include_mphi: bool = True) -> Dict[str,
             "y_from_top": round(l.y_from_top, 1),
             "clear_h_spacing": round(l.clear_h_spacing, 1),
             "center_h_spacing": round(l.center_h_spacing, 1),
+            "zone": l.zone,
+            "x_positions": [round(float(x), 1) for x in l.x_positions],
         }
         for l in sec.all_rebar_layers()
     ]
@@ -366,6 +374,7 @@ def run_and_serialize(cfg: DesignConfig, include_mphi: bool = True) -> Dict[str,
     return {
         "config": config_to_dict(cfg),
         "summary": {
+            "check_scope": res.check_scope.value,
             "ok_all": bool(res.ok_all),
             "ok_bending_uls": bool(res.ok_bending_uls),
             "ok_detailing": bool(res.ok_detailing),
@@ -542,12 +551,12 @@ def get_presets() -> List[Dict[str, Any]]:
             factors=SafetyFactors.for_code(code),
             section=make_box(
                 9500.0,
-                [20, 20, 20, 20, 20, 20],
+                [30, 30, 30, 30],
                 [8],
                 b_top=3000.0,
                 t_top=250.0,
                 b_bot=3000.0,
-                t_bot=250.0,
+                t_bot=420.0,
                 t_web=180.0,
                 bot_bar="D41",
                 top_bar="D35",
@@ -563,7 +572,7 @@ def get_presets() -> List[Dict[str, Any]]:
             environment=EnvironmentClass.NORMAL,
             material=mat30,
             factors=SafetyFactors.for_code(code),
-            section=make_box(2900.0, [9, 9], [9, 9, 9, 9]),
+            section=make_box(2900.0, [9, 9], [10, 10, 10], t_top=280.0),
             loads=loads,
             bridge=BridgeConfig(bridge_type=BridgeType.CONTINUOUS, spans=[30.0, 40.0, 30.0]),
         ),
@@ -573,7 +582,7 @@ def get_presets() -> List[Dict[str, Any]]:
             environment=EnvironmentClass.NORMAL,
             material=mat30,
             factors=SafetyFactors.for_code(code),
-            section=make_box(2000.0, [8, 8], [9, 9, 9]),
+            section=make_box(2000.0, [9, 9], [10, 10, 10], t_top=280.0),
             loads=loads,
             bridge=BridgeConfig(
                 bridge_type=BridgeType.CONTINUOUS,
@@ -589,7 +598,7 @@ def get_presets() -> List[Dict[str, Any]]:
             environment=EnvironmentClass.NORMAL,
             material=mat40,
             factors=SafetyFactors.for_code(code),
-            section=make_box(3200.0, [9, 9, 9, 9], [4]),
+            section=make_box(3200.0, [12, 12, 12], [4], t_bot=280.0),
             loads=loads,
             bridge=BridgeConfig(bridge_type=BridgeType.SIMPLE, spans=[33.3, 33.4, 33.3]),
         ),
@@ -599,7 +608,7 @@ def get_presets() -> List[Dict[str, Any]]:
             environment=EnvironmentClass.NORMAL,
             material=mat30,
             factors=SafetyFactors.for_code(code),
-            section=make_box(2900.0, [9, 9], [9, 9, 9]),
+            section=make_box(2900.0, [9, 9], [9, 9, 9], t_top=280.0),
             loads=loads,
             bridge=BridgeConfig(
                 bridge_type=BridgeType.GERBER,
@@ -613,7 +622,7 @@ def get_presets() -> List[Dict[str, Any]]:
             environment=EnvironmentClass.NORMAL,
             material=mat30,
             factors=SafetyFactors.for_code(code),
-            section=make_box(2900.0, [9, 9], [9, 9, 9, 9]),
+            section=make_box(2900.0, [9, 9], [10, 10, 10], t_top=280.0),
             loads=loads,
             bridge=BridgeConfig(
                 bridge_type=BridgeType.RAHMEN,

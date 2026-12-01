@@ -69,6 +69,13 @@
             </select>
           </div>
         </div>
+        <div class="form-row">
+          <label>照査範囲 (合否判定の対象)</label>
+          <select id="check_scope">
+            <option value="ALL">全項目 (曲げ + 細目 + せん断 + 使用限界状態)</option>
+            <option value="BENDING_ONLY">曲げ主体 (終局曲げ + 構造細目のみ判定)</option>
+          </select>
+        </div>
         <button id="btnResetFactors" class="btn btn-xs btn-ghost">選択基準の標準安全係数を反映</button>
       </div>
 

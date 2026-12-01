@@ -34,6 +34,8 @@ class RebarLayerInfo:
     available_width: float  # 配筋可能断面幅 (mm)
     clear_h_spacing: float  # 水平あき (mm)
     center_h_spacing: float # 中心間隔 (mm)
+    zone: str = "flange"    # "flange" or "web"
+    x_positions: Tuple[float, ...] = ()  # 断面中心基準の各鉄筋x座標 (mm)
 
 
 @dataclass
@@ -158,7 +160,7 @@ class RCSection:
         return RCSection(new_cfg)
 
     def _build_rebar_layers(self, arr: RebarArrangement, side: str) -> List[RebarLayerInfo]:
-        """上下いずれかの鉄筋配置から各段の座標・あきを計算"""
+        """上下いずれかの鉄筋配置から各段の配置ゾーン・座標・あきを計算"""
         if not arr.layers or sum(arr.layers) == 0:
             return []
         spec = get_rebar(arr.bar_name)
@@ -170,18 +172,7 @@ class RCSection:
             else max(20.0, d_bar)
         )
 
-        # 配筋可能幅 (最外縁側ゾーンの幅)
         c = self.cfg
-        if side == "top":
-            avail_w = c.b_top
-        else:
-            if c.section_type == SectionType.RECT:
-                avail_w = c.b_top
-            elif c.section_type == SectionType.T:
-                avail_w = c.b_w
-            else:
-                avail_w = c.b_bot
-
         result: List[RebarLayerInfo] = []
         for idx, cnt in enumerate(arr.layers):
             if cnt <= 0:
@@ -193,14 +184,102 @@ class RCSection:
                 + idx * (d_bar + v_clear)
             )
             y_top = dist_from_edge if side == "top" else (c.h - dist_from_edge)
+            y_upper = y_top - 0.5 * d_bar
+            y_lower = y_top + 0.5 * d_bar
 
-            if cnt > 1:
-                inner_w = avail_w - 2.0 * (arr.cover + d_st)
-                clear_h = (inner_w - cnt * d_bar) / (cnt - 1)
-                center_h = clear_h + d_bar
+            # 配置ゾーン判定 (flange / web) と配筋可能幅
+            if c.section_type == SectionType.RECT:
+                zone = "flange"
+                avail_w = c.b_top
+            elif c.section_type == SectionType.T:
+                if side == "bottom":
+                    zone = "web"
+                    avail_w = c.b_w
+                elif y_lower <= c.t_top + 1e-9:
+                    zone = "flange"
+                    avail_w = c.b_top
+                else:
+                    zone = "web"
+                    avail_w = c.b_w
+            elif c.section_type == SectionType.I:
+                if side == "top":
+                    if y_lower <= c.t_top + 1e-9:
+                        zone = "flange"
+                        avail_w = c.b_top
+                    else:
+                        zone = "web"
+                        avail_w = c.b_w
+                else:
+                    if y_upper >= (c.h - c.t_bot) - 1e-9:
+                        zone = "flange"
+                        avail_w = c.b_bot
+                    else:
+                        zone = "web"
+                        avail_w = c.b_w
             else:
-                clear_h = avail_w - 2.0 * (arr.cover + d_st) - d_bar
-                center_h = avail_w - 2.0 * (arr.cover + d_st)
+                # SectionType.BOX
+                if side == "top":
+                    if y_lower <= c.t_top + 1e-9:
+                        zone = "flange"
+                        avail_w = c.b_top
+                    else:
+                        zone = "web"
+                        avail_w = c.t_web
+                else:
+                    if y_upper >= (c.h - c.t_bot) - 1e-9:
+                        zone = "flange"
+                        avail_w = c.b_bot
+                    else:
+                        zone = "web"
+                        avail_w = c.t_web
+
+            if c.section_type == SectionType.BOX and zone == "web":
+                n_w = c.n_webs
+                if n_w == 1:
+                    web_centers = [0.0]
+                else:
+                    left_c = -0.5 * c.b_bot + 0.5 * c.t_web
+                    right_c = 0.5 * c.b_bot - 0.5 * c.t_web
+                    web_centers = [
+                        left_c + k * (right_c - left_c) / (n_w - 1)
+                        for k in range(n_w)
+                    ]
+
+                base = cnt // n_w
+                rem = cnt % n_w
+                n_max = math.ceil(cnt / n_w)
+                inner_w = c.t_web - 2.0 * (arr.cover + d_st)
+                if n_max > 1:
+                    clear_h = (inner_w - n_max * d_bar) / (n_max - 1)
+                    center_h = clear_h + d_bar
+                else:
+                    clear_h = inner_w - d_bar
+                    center_h = inner_w
+
+                xs_list: List[float] = []
+                for k, wc in enumerate(web_centers):
+                    nk = base + (1 if k < rem else 0)
+                    if nk <= 0:
+                        continue
+                    if nk == 1:
+                        xs_list.append(wc)
+                    else:
+                        ch_k = (inner_w - nk * d_bar) / (nk - 1) + d_bar
+                        span_k = (nk - 1) * ch_k
+                        for i in range(nk):
+                            xs_list.append(wc - 0.5 * span_k + i * ch_k)
+                x_positions = tuple(xs_list)
+            else:
+                inner_w = avail_w - 2.0 * (arr.cover + d_st)
+                if cnt > 1:
+                    clear_h = (inner_w - cnt * d_bar) / (cnt - 1)
+                    center_h = clear_h + d_bar
+                    span_w = (cnt - 1) * center_h
+                    x_positions = tuple(-0.5 * span_w + i * center_h for i in range(cnt))
+                else:
+                    clear_h = inner_w - d_bar
+                    center_h = inner_w
+                    x_positions = (0.0,)
 
             result.append(
                 RebarLayerInfo(
@@ -214,6 +293,8 @@ class RCSection:
                     available_width=avail_w,
                     clear_h_spacing=clear_h,
                     center_h_spacing=center_h,
+                    zone=zone,
+                    x_positions=x_positions,
                 )
             )
         return result
@@ -336,9 +417,54 @@ class RCSection:
                     )
                 )
 
-        # 2. 断面最小寸法
+            # フランジ内面側のかぶり (RECT と T形下側鉄筋は対象外)
+            c_sec = self.cfg
+            flange_layers = [l for l in layers if l.zone == "flange"]
+            if flange_layers:
+                if side_label == "上側鉄筋" and c_sec.section_type in (SectionType.T, SectionType.I, SectionType.BOX):
+                    max_edge = max(l.y_from_top + 0.5 * l.bar_dia for l in flange_layers)
+                    inner_clear = c_sec.t_top - max_edge
+                    items.append(
+                        DetailingCheckItem(
+                            name="上側鉄筋 フランジ内面かぶり",
+                            actual=inner_clear,
+                            limit=c_req,
+                            unit="mm",
+                            operator=">=",
+                            ok=inner_clear >= c_req - 1e-9,
+                            note=f"上フランジ内面(t_top={c_sec.t_top:.0f}mm)までの純距離",
+                        )
+                    )
+                elif side_label == "下側鉄筋" and c_sec.section_type in (SectionType.I, SectionType.BOX):
+                    min_edge = min(l.y_from_top - 0.5 * l.bar_dia for l in flange_layers)
+                    inner_clear = min_edge - (c_sec.h - c_sec.t_bot)
+                    items.append(
+                        DetailingCheckItem(
+                            name="下側鉄筋 フランジ内面かぶり",
+                            actual=inner_clear,
+                            limit=c_req,
+                            unit="mm",
+                            operator=">=",
+                            ok=inner_clear >= c_req - 1e-9,
+                            note=f"下フランジ内面(t_bot={c_sec.t_bot:.0f}mm)までの純距離",
+                        )
+                    )
+
+        # 2. 断面最小寸法・T桁有効幅制限
         min_dim_g = 5.0 * g_max
         c = self.cfg
+        if c.section_type == SectionType.T:
+            items.append(
+                DetailingCheckItem(
+                    name="上フランジ幅 b <= 4bw",
+                    actual=c.b_top,
+                    limit=4.0 * self.b_web_total,
+                    unit="mm",
+                    operator="<=",
+                    ok=c.b_top <= 4.0 * self.b_web_total + 1e-9,
+                    note="T形断面の突縁有効幅制限 (参考資料 p.11)",
+                )
+            )
         if c.section_type in (SectionType.T, SectionType.I, SectionType.BOX):
             t_req = max(80.0, min_dim_g)
             items.append(

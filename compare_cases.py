@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt
 from rc_bridge_design import (
     BridgeConfig,
     BridgeType,
+    CheckScope,
     DesignCode,
     DesignConfig,
     DesignResult,
@@ -33,116 +34,19 @@ from rc_bridge_design import (
     run_design,
 )
 from rc_bridge_design.report import _setup_japanese_font
+from rc_bridge_design.web_api import config_from_dict, get_presets
 
 
 def build_comparison_cases(code: DesignCode = DesignCode.JRA) -> List[DesignConfig]:
-    """比較する複数橋梁案のリストを作成 (自由に案を追加・修正可能)"""
-    mat = MaterialConfig(fck=30.0, steel_grade="SD345", gamma_rc=24.5, g_max=20.0)
-    loads = LoadConfig(include_self_weight=True, w_dead_extra=0.0, w_live_uniform=52.0)
-
-    # 共通の箱形断面ベース (案ごとに桁高・配筋を調整)
-    def make_box(h: float, bot_layers: List[int], top_layers: List[int]) -> SectionConfig:
-        return SectionConfig(
-            section_type=SectionType.BOX,
-            h=h,
-            b_top=1000.0,
-            t_top=250.0,
-            b_bot=1000.0,
-            t_bot=250.0,
-            n_webs=2,
-            t_web=200.0,
-            bottom_rebar=RebarArrangement(bar_name="D35", layers=bot_layers, cover=40.0),
-            top_rebar=RebarArrangement(bar_name="D35", layers=top_layers, cover=40.0),
-            stirrup_bar="D16",
-            stirrup_legs=4,
-            stirrup_spacing=150.0,
-        )
-
-    cases: List[DesignConfig] = [
-        # 案1: 100m 単径間単純桁 (大桁高が必要になることを確認)
-        DesignConfig(
-            project_name="案1: 100m単純桁 (箱形 h=6500mm)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(6500.0, [9, 9, 9, 9, 9], [4]),
-            loads=loads,
-            bridge=BridgeConfig(bridge_type=BridgeType.SIMPLE, spans=[100.0]),
-        ),
-        # 案2a: 3径間連続桁 (均一断面 30+40+30m)
-        DesignConfig(
-            project_name="案2a: 3径間連続桁・均一断面 (30+40+30m)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(2600.0, [8, 8], [9, 9, 9]),
-            loads=loads,
-            bridge=BridgeConfig(bridge_type=BridgeType.CONTINUOUS, spans=[30.0, 40.0, 30.0]),
-        ),
-        # 案2b: 3径間連続桁 (変断面ハンチ 30+40+30m)
-        DesignConfig(
-            project_name="案2b: 3径間連続桁・変断面 (h=2000~3000mm)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(2000.0, [8, 8], [9, 9, 9]),
-            loads=loads,
-            bridge=BridgeConfig(
-                bridge_type=BridgeType.CONTINUOUS,
-                spans=[30.0, 40.0, 30.0],
-                variable_depth=True,
-                h_support=3000.0,
-                haunch_ratio=0.25,
-            ),
-        ),
-        # 案3: 3径間単純桁 (33.3+33.4+33.3m)
-        DesignConfig(
-            project_name="案3: 3径間単純桁 (33.3+33.4+33.3m)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(2600.0, [9, 9, 9], [4]),
-            loads=loads,
-            bridge=BridgeConfig(bridge_type=BridgeType.SIMPLE, spans=[33.3, 33.4, 33.3]),
-        ),
-        # 案4: 3径間ゲルバー桁 (30+40+30m, 中央径間両端20%位置にヒンジ)
-        DesignConfig(
-            project_name="案4: 3径間ゲルバー桁 (30+40+30m)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(2500.0, [8, 8], [8, 8, 8]),
-            loads=loads,
-            bridge=BridgeConfig(
-                bridge_type=BridgeType.GERBER,
-                spans=[30.0, 40.0, 30.0],
-                gerber_hinges=[(1, 8.0), (1, 32.0)],
-            ),
-        ),
-        # 案5: 3径間ラーメン橋 (30+40+30m, 橋脚高10m)
-        DesignConfig(
-            project_name="案5: 3径間ラーメン橋 (30+40+30m)",
-            code=code,
-            environment=EnvironmentClass.NORMAL,
-            material=mat,
-            factors=SafetyFactors.for_code(code),
-            section=make_box(2400.0, [8, 8], [9, 9, 9]),
-            loads=loads,
-            bridge=BridgeConfig(
-                bridge_type=BridgeType.RAHMEN,
-                spans=[30.0, 40.0, 30.0],
-                pier_height=10.0,
-                pier_width=1000.0,
-                pier_depth=1400.0,
-                pier_base_fixed=True,
-            ),
-        ),
-    ]
+    """比較する複数橋梁案のリストを作成 (web_api.get_presets() の案1〜案5と整合)"""
+    presets = get_presets()[:6]  # 案1〜案5
+    cases: List[DesignConfig] = []
+    for p in presets:
+        cfg = config_from_dict(p["config"])
+        if cfg.code != code:
+            cfg.code = code
+            cfg.factors = SafetyFactors.for_code(code)
+        cases.append(cfg)
     return cases
 
 
@@ -172,17 +76,20 @@ def main() -> None:
         pos_r = res.bending_pos_fiber.ratio
         neg_r = res.bending_neg_fiber.ratio if res.bending_neg_fiber else 0.0
         sh_r = res.shear_check.shear_ratio
+        sh_str = f"{sh_r:.2f}{'(参考)' if res.check_scope == CheckScope.BENDING_ONLY else ''}"
+        df_str = f"{ana.max_deflection_live_mm:.1f}{'(参考)' if res.check_scope == CheckScope.BENDING_ONLY else ''}"
         ok_b = "OK" if (res.ok_bending_uls and res.ok_detailing) else "NG"
         ok_a = "OK" if res.ok_all else "NG"
 
         print(f"{cfg.project_name:<38} | {ana.total_concrete_volume_m3:7.1f} | "
               f"{ana.max_pos_moment_uls:9.0f} | {abs(ana.max_neg_moment_uls):9.0f} | "
-              f"{pos_r:5.2f} | {neg_r:5.2f} | {sh_r:5.2f} | {ana.max_deflection_live_mm:6.1f} | {ok_b:>4} | {ok_a:>4}")
+              f"{pos_r:5.2f} | {neg_r:5.2f} | {sh_str:>9} | {df_str:>9} | {ok_b:>4} | {ok_a:>4}")
 
         lines.append(
             f"| {cfg.project_name} | {h_str} | {ana.total_concrete_volume_m3:.1f} | "
             f"{ana.max_pos_moment_uls:.0f} | {abs(ana.max_neg_moment_uls):.0f} | "
-            f"{pos_r:.3f} | {neg_r:.3f} | {sh_r:.3f} | {ana.max_deflection_live_mm:.1f} | {ok_b} | {ok_a} |"
+            f"{pos_r:.3f} | {neg_r:.3f} | {sh_r:.3f}{' (参考)' if res.check_scope == CheckScope.BENDING_ONLY else ''} | "
+            f"{ana.max_deflection_live_mm:.1f}{' (参考)' if res.check_scope == CheckScope.BENDING_ONLY else ''} | {ok_b} | {ok_a} |"
         )
     print("=" * 115)
 
